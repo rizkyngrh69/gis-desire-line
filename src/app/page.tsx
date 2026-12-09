@@ -1,10 +1,24 @@
 "use client";
 
-import { useState, useMemo } from "react";
+import { useState, useMemo, useEffect, useRef, useCallback } from "react";
 import dynamic from "next/dynamic";
-import type { DesireLineRecord, AppMode } from "@/types";
+import type { DesireLineRecord, AppMode, CityCoordinate, CorridorLimit, DirectionColors, FlowDirection } from "@/types";
 import { buildArcData } from "@/utils/arcBuilder";
+import { buildCorridors, filterArcsByCorridorLimit } from "@/utils/corridorBuilder";
+import { normalizeCityKey } from "@/data/cities";
+import {
+  DEFAULT_DIRECTION_COLORS,
+  isValidHexColor,
+  loadSavedDirectionColors,
+  saveDirectionColors,
+} from "@/utils/directionColors";
+import {
+  geocodeCity,
+  loadCachedCoordinates,
+  saveCachedCoordinates,
+} from "@/utils/geocoder";
 import ControlPanel from "@/components/ControlPanel/ControlPanel";
+import CorridorRecap from "@/components/CorridorRecap/CorridorRecap";
 import TrainProcessorPanel from "@/components/TrainProcessor/TrainProcessorPanel";
 import Launcher from "@/components/Launcher/Launcher";
 
@@ -20,27 +34,175 @@ export default function HomePage() {
   const [lineWeightMode, setLineWeightMode] = useState<import("@/types").LineWeightMode>("weighted");
   const [arrowStyle, setArrowStyle] = useState<import("@/types").ArrowStyle>("none");
   const [sidebarOpen, setSidebarOpen] = useState<boolean>(true);
+  const [recapOpen, setRecapOpen] = useState<boolean>(true);
+  const [corridorLimit, setCorridorLimit] = useState<CorridorLimit>(20);
+  const [highlightedCorridorKey, setHighlightedCorridorKey] = useState<string | null>(null);
+  const [directionColors, setDirectionColors] = useState<DirectionColors>(() => ({
+    ...DEFAULT_DIRECTION_COLORS,
+  }));
+  const [dynamicCoords, setDynamicCoords] = useState<Record<string, CityCoordinate>>({});
+  const [cacheReady, setCacheReady] = useState<boolean>(false);
+  const [resolvingKeys, setResolvingKeys] = useState<Set<string>>(() => new Set());
+  const [failedKeys, setFailedKeys] = useState<Record<string, "not_found" | "error">>({});
+  const [retryVersion, setRetryVersion] = useState<number>(0);
+
+  const inFlightRef = useRef<Set<string>>(new Set());
+  const mountedRef = useRef<boolean>(true);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    const savedColors = loadSavedDirectionColors();
+    setDirectionColors(savedColors);
+    const cached = loadCachedCoordinates();
+    if (Object.keys(cached).length > 0) {
+      setDynamicCoords(cached);
+    }
+    setCacheReady(true);
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
+
+  const handleDirectionColorChange = useCallback((dir: FlowDirection, hex: string) => {
+    if (!isValidHexColor(hex)) return;
+    setDirectionColors((prev) => {
+      const next = { ...prev, [dir]: hex };
+      saveDirectionColors(next);
+      return next;
+    });
+  }, []);
+
+  const handleResetDirectionColors = useCallback(() => {
+    const reset = { ...DEFAULT_DIRECTION_COLORS };
+    setDirectionColors(reset);
+    saveDirectionColors(reset);
+  }, []);
 
   const { arcs, unknownCities } = useMemo(
-    () => buildArcData(records),
-    [records]
+    () => buildArcData(records, dynamicCoords),
+    [records, dynamicCoords]
   );
 
+  const corridors = useMemo(() => buildCorridors(arcs), [arcs]);
+
+  const visibleArcs = useMemo(
+    () => filterArcsByCorridorLimit(arcs, corridors, corridorLimit),
+    [arcs, corridors, corridorLimit]
+  );
+
+  const visibleCorridors = useMemo(
+    () => (corridorLimit === "all" ? corridors : corridors.slice(0, corridorLimit)),
+    [corridors, corridorLimit]
+  );
+
+  const effectiveHighlight = useMemo(() => {
+    if (!highlightedCorridorKey) return null;
+    return visibleCorridors.some((c) => c.key === highlightedCorridorKey)
+      ? highlightedCorridorKey
+      : null;
+  }, [highlightedCorridorKey, visibleCorridors]);
+
   const stats = useMemo(() => {
-    const keluar = arcs.filter((a) => a.direction === "KELUAR");
-    const masuk  = arcs.filter((a) => a.direction === "MASUK");
-    const none   = arcs.filter((a) => a.direction === "NONE");
+    const keluar = visibleArcs.filter((a) => a.direction === "KELUAR");
+    const masuk  = visibleArcs.filter((a) => a.direction === "MASUK");
+    const none   = visibleArcs.filter((a) => a.direction === "NONE");
     return {
-      total: arcs.length,
+      total: visibleArcs.length,
       keluarCount: keluar.length,
       masukCount:  masuk.length,
       noneCount:   none.length,
       keluarPax:   keluar.reduce((s, a) => s + a.totalPassengers, 0),
       masukPax:    masuk.reduce((s, a) => s + a.totalPassengers, 0),
       nonePax:     none.reduce((s, a) => s + a.totalPassengers, 0),
-      totalPax:    arcs.reduce((s, a) => s + a.totalPassengers, 0),
+      totalPax:    visibleArcs.reduce((s, a) => s + a.totalPassengers, 0),
     };
-  }, [arcs]);
+  }, [visibleArcs]);
+
+  useEffect(() => {
+    if (!cacheReady || unknownCities.length === 0) return;
+
+    const toResolve: Array<{ raw: string; key: string }> = [];
+    const seenKeys = new Set<string>();
+
+    for (const city of unknownCities) {
+      const key = normalizeCityKey(city);
+      if (!key || seenKeys.has(key)) continue;
+      if (failedKeys[key] || inFlightRef.current.has(key)) continue;
+      seenKeys.add(key);
+      toResolve.push({ raw: city, key });
+    }
+
+    if (toResolve.length === 0) return;
+
+    for (const item of toResolve) {
+      inFlightRef.current.add(item.key);
+    }
+    setResolvingKeys((prev) => {
+      const next = new Set(prev);
+      for (const item of toResolve) next.add(item.key);
+      return next;
+    });
+
+    const CONCURRENCY = 3;
+    let cursor = 0;
+
+    async function worker(): Promise<void> {
+      while (cursor < toResolve.length) {
+        const item = toResolve[cursor++];
+        try {
+          const res = await geocodeCity(item.raw);
+          if (!mountedRef.current) return;
+
+          if (res.status === "found") {
+            setDynamicCoords((prev) => {
+              const merged = { ...prev, [item.key]: res.coordinate };
+              saveCachedCoordinates(merged);
+              return merged;
+            });
+          } else {
+            setFailedKeys((prev) => ({ ...prev, [item.key]: res.status }));
+          }
+        } finally {
+          inFlightRef.current.delete(item.key);
+          if (mountedRef.current) {
+            setResolvingKeys((prev) => {
+              if (!prev.has(item.key)) return prev;
+              const next = new Set(prev);
+              next.delete(item.key);
+              return next;
+            });
+          }
+        }
+      }
+    }
+
+    const workers = Array.from(
+      { length: Math.min(CONCURRENCY, toResolve.length) },
+      () => worker()
+    );
+    void Promise.all(workers);
+  }, [unknownCities, cacheReady, failedKeys, retryVersion]);
+
+  const { resolvingCities, unresolvedCities } = useMemo(() => {
+    const resolving: string[] = [];
+    const unresolved: string[] = [];
+    for (const city of unknownCities) {
+      const key = normalizeCityKey(city);
+      if (!cacheReady || resolvingKeys.has(key)) {
+        resolving.push(city);
+      } else if (failedKeys[key]) {
+        unresolved.push(city);
+      } else {
+        resolving.push(city);
+      }
+    }
+    return { resolvingCities: resolving, unresolvedCities: unresolved };
+  }, [unknownCities, cacheReady, resolvingKeys, failedKeys]);
+
+  const handleRetryGeocode = useCallback(() => {
+    setFailedKeys({});
+    setRetryVersion((v) => v + 1);
+  }, []);
 
   if (appMode === "launcher") {
     return <Launcher onSelect={setAppMode} />;
@@ -70,13 +232,26 @@ export default function HomePage() {
           onLineWeightModeChange={setLineWeightMode}
           arrowStyle={arrowStyle}
           onArrowStyleChange={setArrowStyle}
-          unknownCities={unknownCities}
+          unknownCities={unresolvedCities}
+          resolvingCities={resolvingCities}
+          onRetryGeocode={handleRetryGeocode}
+          directionColors={directionColors}
+          onDirectionColorChange={handleDirectionColorChange}
+          onResetDirectionColors={handleResetDirectionColors}
           onSwitchMode={() => setAppMode("launcher")}
         />
       </div>
 
       <main className="flex-1 relative h-full">
-        <DesireLineMap arcs={arcs} maxArcWidth={maxArcWidth} lineWeightMode={lineWeightMode} arrowStyle={arrowStyle} />
+        <DesireLineMap
+          arcs={visibleArcs}
+          maxArcWidth={maxArcWidth}
+          lineWeightMode={lineWeightMode}
+          arrowStyle={arrowStyle}
+          directionColors={directionColors}
+          highlightedCorridorKey={effectiveHighlight}
+          onCorridorSelect={setHighlightedCorridorKey}
+        />
 
         <button
           onClick={() => setSidebarOpen((v) => !v)}
@@ -98,88 +273,35 @@ export default function HomePage() {
           </svg>
         </button>
 
-        {arcs.length > 0 && (
-          <div className="absolute top-4 right-4 bg-panel/90 border border-border rounded-xl px-4 py-3 backdrop-blur-sm pointer-events-none min-w-[160px]">
-            <div className="text-xs text-muted mb-1">Visualized</div>
-            <div className="text-2xl font-bold text-white tabular-nums leading-none">
-              {stats.total}
-            </div>
-            <div className="text-xs text-muted mb-2">desire lines</div>
-
-            <div className="space-y-1.5 border-t border-border pt-2">
-              {stats.keluarCount > 0 && (
-                <div className="flex items-center justify-between gap-3">
-                  <div className="flex items-center gap-1.5">
-                    <div className="w-2 h-2 rounded-full flex-shrink-0" style={{ background: "#fb923c" }} />
-                    <span className="text-xs text-muted">KELUAR</span>
-                  </div>
-                  <div className="text-right">
-                    <span className="text-xs font-semibold text-white tabular-nums">{stats.keluarCount}</span>
-                    <span className="text-xs text-muted/60 ml-1">lines</span>
-                  </div>
-                </div>
-              )}
-              {stats.masukCount > 0 && (
-                <div className="flex items-center justify-between gap-3">
-                  <div className="flex items-center gap-1.5">
-                    <div className="w-2 h-2 rounded-full flex-shrink-0" style={{ background: "#34d399" }} />
-                    <span className="text-xs text-muted">MASUK</span>
-                  </div>
-                  <div className="text-right">
-                    <span className="text-xs font-semibold text-white tabular-nums">{stats.masukCount}</span>
-                    <span className="text-xs text-muted/60 ml-1">lines</span>
-                  </div>
-                </div>
-              )}
-              {stats.noneCount > 0 && (
-                <div className="flex items-center justify-between gap-3">
-                  <div className="flex items-center gap-1.5">
-                    <div className="w-2 h-2 rounded-full flex-shrink-0" style={{ background: "#6366f1" }} />
-                    <span className="text-xs text-muted">Untagged</span>
-                  </div>
-                  <div className="text-right">
-                    <span className="text-xs font-semibold text-white tabular-nums">{stats.noneCount}</span>
-                    <span className="text-xs text-muted/60 ml-1">lines</span>
-                  </div>
-                </div>
-              )}
-            </div>
-
-            <div className="mt-2 pt-2 border-t border-border space-y-1">
-              {stats.keluarCount > 0 && (
-                <div className="flex justify-between text-xs">
-                  <span className="text-muted/70">KELUAR pax</span>
-                  <span style={{ color: "#fb923c" }} className="font-semibold tabular-nums">
-                    {stats.keluarPax.toLocaleString()}
-                  </span>
-                </div>
-              )}
-              {stats.masukCount > 0 && (
-                <div className="flex justify-between text-xs">
-                  <span className="text-muted/70">MASUK pax</span>
-                  <span style={{ color: "#34d399" }} className="font-semibold tabular-nums">
-                    {stats.masukPax.toLocaleString()}
-                  </span>
-                </div>
-              )}
-              {stats.nonePax > 0 && (
-                <div className="flex justify-between text-xs">
-                  <span className="text-muted/70">Other pax</span>
-                  <span className="text-accent font-semibold tabular-nums">
-                    {stats.nonePax.toLocaleString()}
-                  </span>
-                </div>
-              )}
-              <div className="flex justify-between text-xs border-t border-border/50 pt-1 mt-1">
-                <span className="text-muted">Total pax</span>
-                <span className="text-white font-bold tabular-nums">
-                  {stats.totalPax.toLocaleString()}
-                </span>
-              </div>
-            </div>
-          </div>
+        {arcs.length > 0 && !recapOpen && (
+          <button
+            onClick={() => setRecapOpen(true)}
+            className="absolute top-4 right-4 z-20 bg-panel/90 border border-border rounded-lg px-3 py-1.5 text-xs font-semibold text-muted hover:text-white hover:border-accent transition-colors backdrop-blur-sm shadow-lg"
+            title="Show corridor recap"
+          >
+            Koridor ({corridors.length})
+          </button>
         )}
       </main>
+
+      {arcs.length > 0 && (
+        <div
+          className={`transition-all duration-300 ease-in-out overflow-hidden shrink-0 ${
+            recapOpen ? "w-80" : "w-0"
+          }`}
+        >
+          <CorridorRecap
+            corridors={corridors}
+            corridorLimit={corridorLimit}
+            onCorridorLimitChange={setCorridorLimit}
+            highlightedCorridorKey={effectiveHighlight}
+            onHighlightCorridor={setHighlightedCorridorKey}
+            directionColors={directionColors}
+            stats={stats}
+            onClose={() => setRecapOpen(false)}
+          />
+        </div>
+      )}
     </div>
   );
 }

@@ -65,11 +65,45 @@ export const CITY_COORDINATES: Record<string, CityCoordinate> = {
   BANYUWANGI:  { name: "Banyuwangi",  longitude: 114.3699, latitude: -8.2197 },
 };
 
+export function normalizeCityKey(cityName: string): string {
+  return cityName.trim().toUpperCase().replace(/\s+/g, "_");
+}
+
+export function cleanLocationQuery(cityName: string): string {
+  return cityName
+    .replace(/_/g, " ")
+    .replace(/\([^)]*\)/g, " ")
+    .trim()
+    .replace(/^(KOTA|KABUPATEN|KAB\.?|STASIUN|STA\.?)\s+/i, "")
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
+export function formatDisplayName(cityName: string): string {
+  return cityName
+    .replace(/_/g, " ")
+    .trim()
+    .toLowerCase()
+    .replace(/\b\w/g, (ch) => ch.toUpperCase());
+}
+
 export function resolveCityCoordinate(
-  cityName: string
+  cityName: string,
+  dynamicCoords?: Record<string, CityCoordinate>
 ): CityCoordinate | null {
-  const normalized = cityName.trim().toUpperCase().replace(/\s+/g, "_");
-  return CITY_COORDINATES[normalized] ?? null;
+  const rawKey = normalizeCityKey(cityName);
+  if (!rawKey) return null;
+
+  const direct = CITY_COORDINATES[rawKey] ?? dynamicCoords?.[rawKey];
+  if (direct) return direct;
+
+  const cleaned = cleanLocationQuery(cityName);
+  const cleanKey = normalizeCityKey(cleaned);
+  if (cleanKey && cleanKey !== rawKey) {
+    return CITY_COORDINATES[cleanKey] ?? dynamicCoords?.[cleanKey] ?? null;
+  }
+
+  return null;
 }
 
 export function getAllCityNames(): string[] {

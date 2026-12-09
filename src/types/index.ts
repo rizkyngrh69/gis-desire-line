@@ -1,4 +1,6 @@
 export type FlowDirection = "KELUAR" | "MASUK" | "NONE";
+export type DirectionColors = Record<FlowDirection, string>;
+export type CorridorLimit = 10 | 20 | 40 | "all";
 export type LineWeightMode = "weighted" | "uniform";
 export type ArrowStyle = "none" | "arrowhead";
 export type AppMode = "launcher" | "desire-lines" | "train-processor";
@@ -24,6 +26,18 @@ export interface ArcDatum {
   totalPassengers: number;
   rank: number;
   direction: FlowDirection;
+}
+
+export interface CorridorSummary {
+  key: string;
+  cityA: string;
+  cityB: string;
+  aToB: number;
+  bToA: number;
+  totalPassengers: number;
+  aToBDirection: FlowDirection;
+  bToADirection: FlowDirection;
+  arcCount: number;
 }
 
 export type DirectionMode = "KELUAR" | "MASUK" | "BOTH";

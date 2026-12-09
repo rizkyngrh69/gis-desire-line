@@ -1,7 +1,10 @@
-import type { ArcDatum, DesireLineRecord } from "@/types";
+import type { ArcDatum, CityCoordinate, DesireLineRecord } from "@/types";
 import { resolveCityCoordinate } from "@/data/cities";
 
-export function buildArcData(records: DesireLineRecord[]): {
+export function buildArcData(
+  records: DesireLineRecord[],
+  dynamicCoords?: Record<string, CityCoordinate>
+): {
   arcs: ArcDatum[];
   unknownCities: string[];
 } {
@@ -9,8 +12,8 @@ export function buildArcData(records: DesireLineRecord[]): {
   const arcs: ArcDatum[] = [];
 
   for (const record of records) {
-    const originCoord = resolveCityCoordinate(record.origin);
-    const destCoord = resolveCityCoordinate(record.destination);
+    const originCoord = resolveCityCoordinate(record.origin, dynamicCoords);
+    const destCoord = resolveCityCoordinate(record.destination, dynamicCoords);
 
     if (!originCoord) unknownSet.add(record.origin);
     if (!destCoord) unknownSet.add(record.destination);

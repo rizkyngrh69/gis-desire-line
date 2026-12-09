@@ -1,18 +1,13 @@
 "use client";
 
 import { useState } from "react";
-import type { DesireLineRecord, FlowDirection } from "@/types";
+import type { DesireLineRecord, DirectionColors, FlowDirection } from "@/types";
 import { generateId } from "@/utils/arcBuilder";
-
-const DIRECTION_DOT: Record<FlowDirection, string> = {
-  KELUAR: "#fb923c",
-  MASUK:  "#34d399",
-  NONE:   "#6366f1",
-};
 
 interface DataTableProps {
   records: DesireLineRecord[];
   onRecordsChange: (records: DesireLineRecord[]) => void;
+  directionColors: DirectionColors;
 }
 
 interface EditingCell {
@@ -20,7 +15,7 @@ interface EditingCell {
   field: keyof DesireLineRecord;
 }
 
-export default function DataTable({ records, onRecordsChange }: DataTableProps) {
+export default function DataTable({ records, onRecordsChange, directionColors }: DataTableProps) {
   const [editingCell, setEditingCell] = useState<EditingCell | null>(null);
   const [editValue, setEditValue] = useState<string>("");
 
@@ -161,8 +156,8 @@ export default function DataTable({ records, onRecordsChange }: DataTableProps) 
                 <td className="px-2 py-1.5 text-center">
                   <div className="flex items-center justify-center gap-1">
                     <div
-                      className="w-1.5 h-1.5 rounded-full flex-shrink-0"
-                      style={{ background: DIRECTION_DOT[record.direction ?? "NONE"] }}
+                      className="w-1.5 h-1.5 rounded-full flex-shrink-0 ring-1 ring-white/20"
+                      style={{ background: directionColors[record.direction ?? "NONE"] }}
                       title={record.direction ?? "NONE"}
                     />
                     <span className="text-muted">{idx + 1}</span>
