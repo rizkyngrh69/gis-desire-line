@@ -12,12 +12,41 @@ export type ExportThemeMode = "auto" | "light" | "dark";
 export type ExportFormat = "png" | "jpg" | "webp";
 export type ExportResolution = 1 | 2;
 
+export const MIN_EXPORT_WIDTH = 800;
+export const MAX_EXPORT_WIDTH = 3200;
+export const MIN_EXPORT_HEIGHT = 600;
+export const MAX_EXPORT_HEIGHT = 3200;
+
+export const EXPORT_SIZE_PRESETS: ReadonlyArray<{
+  id: string;
+  label: string;
+  width: number;
+  height: number;
+}> = [
+  { id: "5:3", label: "5:3", width: 1600, height: 960 },
+  { id: "16:9", label: "16:9", width: 1600, height: 900 },
+  { id: "a4-l", label: "A4 L", width: 1754, height: 1240 },
+  { id: "a4-p", label: "A4 P", width: 1240, height: 1754 },
+  { id: "1:1", label: "1:1", width: 1200, height: 1200 },
+];
+
 export interface ExportConfig {
   template: ExportTemplate;
   themeMode: ExportThemeMode;
+  width: number;
+  height: number;
+  showTitle: boolean;
   title: string;
+  showSubtitle: boolean;
   subtitle: string;
+  showPanelHeader: boolean;
+  panelTitle: string;
+  panelSubtitle: string;
+  legendTitle: string;
+  showFooter: boolean;
   sourceNote: string;
+  footerRight: string;
+  fontScale: number;
   showLegend: boolean;
   showNorthArrow: boolean;
   showKpis: boolean;
@@ -52,20 +81,23 @@ interface Palette {
 
 const FONT_SANS = '"Inter", system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif';
 
-export function getExportLogicalSize(
-  template: ExportTemplate,
-  mapCanvas: HTMLCanvasElement
+export function clampExportSize(
+  width: number,
+  height: number
 ): { width: number; height: number } {
-  if (template === "map-overlay") {
-    const ratio =
-      mapCanvas.width > 0 && mapCanvas.height > 0
-        ? mapCanvas.height / mapCanvas.width
-        : 0.6;
-    const width = 1600;
-    const height = Math.max(760, Math.min(1120, Math.round(width * ratio)));
-    return { width, height };
-  }
-  return { width: 1600, height: 960 };
+  const safeW = Number.isFinite(width)
+    ? Math.max(MIN_EXPORT_WIDTH, Math.min(MAX_EXPORT_WIDTH, Math.round(width)))
+    : 1600;
+  const safeH = Number.isFinite(height)
+    ? Math.max(MIN_EXPORT_HEIGHT, Math.min(MAX_EXPORT_HEIGHT, Math.round(height)))
+    : 960;
+  return { width: safeW, height: safeH };
+}
+
+export function getExportLogicalSize(
+  config: Pick<ExportConfig, "width" | "height">
+): { width: number; height: number } {
+  return clampExportSize(config.width, config.height);
 }
 
 function resolvePalette(mode: ExportThemeMode, basemapIsLight: boolean): Palette {
@@ -211,7 +243,9 @@ function drawLegendCard(
   palette: Palette,
   arcs: ArcDatum[],
   directionColors: DirectionColors,
-  lineWeightMode: LineWeightMode
+  lineWeightMode: LineWeightMode,
+  legendTitle: string,
+  fontScale: number
 ): void {
   const dirs: Array<{ dir: FlowDirection; label: string }> = [];
   if (arcs.some((a) => a.direction === "KELUAR")) dirs.push({ dir: "KELUAR", label: "KELUAR" });
@@ -223,9 +257,13 @@ function drawLegendCard(
     dirs.push({ dir: "KELUAR", label: "KELUAR" }, { dir: "MASUK", label: "MASUK" });
   }
 
+  const titleClean = legendTitle.trim();
+  const hasTitle = titleClean.length > 0;
   const showWeight = lineWeightMode === "weighted";
-  const cardW = showWeight ? 268 : 228;
-  const cardH = 30 + dirs.length * 20 + (showWeight ? 34 : 8);
+  const rowStep = Math.round(20 * fontScale);
+  const titleOffset = hasTitle ? Math.round(24 * fontScale) : 8;
+  const cardW = Math.round((showWeight ? 268 : 228) * Math.max(0.9, Math.min(1.25, fontScale)));
+  const cardH = titleOffset + 6 + dirs.length * rowStep + (showWeight ? Math.round(32 * fontScale) : 6);
   const topY = y - cardH;
 
   ctx.save();
@@ -237,13 +275,15 @@ function drawLegendCard(
   ctx.fill();
   ctx.stroke();
 
-  ctx.font = `700 10px ${FONT_SANS}`;
-  ctx.fillStyle = palette.mutedText;
-  ctx.textBaseline = "middle";
-  ctx.fillText("LEGENDA", x + 12, topY + 15);
+  if (hasTitle) {
+    ctx.font = `700 ${Math.round(10 * fontScale)}px ${FONT_SANS}`;
+    ctx.fillStyle = palette.mutedText;
+    ctx.textBaseline = "middle";
+    drawTruncatedText(ctx, titleClean, x + 12, topY + 14 * fontScale, cardW - 24, "left");
+  }
 
   dirs.forEach((item, idx) => {
-    const ry = topY + 34 + idx * 20;
+    const ry = topY + titleOffset + 10 + idx * rowStep;
     const hex = directionColors[item.dir];
 
     ctx.fillStyle = hex;
@@ -254,18 +294,19 @@ function drawLegendCard(
     ctx.lineWidth = 1;
     ctx.stroke();
 
-    ctx.font = `600 11px ${FONT_SANS}`;
+    ctx.font = `600 ${Math.round(11 * fontScale)}px ${FONT_SANS}`;
     ctx.fillStyle = palette.bodyText;
+    ctx.textBaseline = "middle";
     ctx.fillText(item.label, x + 28, ry);
 
     const count = arcs.filter((a) => (a.direction ?? "NONE") === item.dir).length;
-    ctx.font = `500 10px ${FONT_SANS}`;
+    ctx.font = `500 ${Math.round(10 * fontScale)}px ${FONT_SANS}`;
     ctx.fillStyle = palette.mutedText;
     drawTruncatedText(ctx, `${count} rute`, x + cardW - 12, ry, 80, "right");
   });
 
   if (showWeight) {
-    const wy = topY + 34 + dirs.length * 20 + 6;
+    const wy = topY + titleOffset + 10 + dirs.length * rowStep + 4;
     ctx.strokeStyle = palette.hairline;
     ctx.lineWidth = 1;
     ctx.beginPath();
@@ -276,16 +317,17 @@ function drawLegendCard(
     const accent = themeColor(directionColors.KELUAR, palette.isLight);
     const items = [
       { label: "terpadat", h: 5, ox: 12 },
-      { label: "menengah", h: 3, ox: 96 },
-      { label: "lainnya", h: 1.5, ox: 186 },
+      { label: "menengah", h: 3, ox: Math.round(cardW * 0.36) },
+      { label: "lainnya", h: 1.5, ox: Math.round(cardW * 0.7) },
     ];
     for (const wItem of items) {
       ctx.fillStyle = accent;
       ctx.beginPath();
       ctx.roundRect(x + wItem.ox, wy + 5 - wItem.h / 2, 16, wItem.h, 2);
       ctx.fill();
-      ctx.font = `500 10px ${FONT_SANS}`;
+      ctx.font = `500 ${Math.round(10 * fontScale)}px ${FONT_SANS}`;
       ctx.fillStyle = palette.mutedText;
+      ctx.textBaseline = "middle";
       ctx.fillText(wItem.label, x + wItem.ox + 20, wy + 5);
     }
   }
@@ -319,7 +361,11 @@ function drawCorridorSidePanel(
   h: number,
   palette: Palette,
   corridors: CorridorSummary[],
-  directionColors: DirectionColors
+  directionColors: DirectionColors,
+  showPanelHeader: boolean,
+  panelTitle: string,
+  panelSubtitle: string,
+  fontScale: number
 ): void {
   ctx.save();
   ctx.fillStyle = palette.cardBg;
@@ -330,25 +376,45 @@ function drawCorridorSidePanel(
   ctx.fill();
   ctx.stroke();
 
-  const headerH = 56;
-  ctx.font = `700 16px ${FONT_SANS}`;
-  ctx.fillStyle = palette.titleText;
-  ctx.textBaseline = "middle";
-  ctx.fillText("Koridor Terpadat", x + 18, y + 22);
+  const pTitle = showPanelHeader ? panelTitle.trim() : "";
+  const pSub = showPanelHeader ? panelSubtitle.trim() : "";
+  const hasHeader = Boolean(pTitle || pSub);
+  const headerH = hasHeader
+    ? pTitle && pSub
+      ? Math.round(56 * fontScale)
+      : Math.round(38 * fontScale)
+    : 6;
 
-  ctx.font = `400 11px ${FONT_SANS}`;
-  ctx.fillStyle = palette.mutedText;
-  ctx.fillText("Porsi volume penumpang tiap arah", x + 18, y + 40);
+  if (hasHeader) {
+    ctx.textBaseline = "middle";
+    if (pTitle && pSub) {
+      ctx.font = `700 ${Math.round(16 * fontScale)}px ${FONT_SANS}`;
+      ctx.fillStyle = palette.titleText;
+      drawTruncatedText(ctx, pTitle, x + 18, y + 21 * fontScale, w - 36, "left");
 
-  ctx.strokeStyle = palette.hairline;
-  ctx.lineWidth = 1;
-  ctx.beginPath();
-  ctx.moveTo(x, y + headerH);
-  ctx.lineTo(x + w, y + headerH);
-  ctx.stroke();
+      ctx.font = `400 ${Math.round(11 * fontScale)}px ${FONT_SANS}`;
+      ctx.fillStyle = palette.mutedText;
+      drawTruncatedText(ctx, pSub, x + 18, y + 40 * fontScale, w - 36, "left");
+    } else if (pTitle) {
+      ctx.font = `700 ${Math.round(16 * fontScale)}px ${FONT_SANS}`;
+      ctx.fillStyle = palette.titleText;
+      drawTruncatedText(ctx, pTitle, x + 18, y + headerH / 2, w - 36, "left");
+    } else {
+      ctx.font = `500 ${Math.round(12 * fontScale)}px ${FONT_SANS}`;
+      ctx.fillStyle = palette.mutedText;
+      drawTruncatedText(ctx, pSub, x + 18, y + headerH / 2, w - 36, "left");
+    }
+
+    ctx.strokeStyle = palette.hairline;
+    ctx.lineWidth = 1;
+    ctx.beginPath();
+    ctx.moveTo(x, y + headerH);
+    ctx.lineTo(x + w, y + headerH);
+    ctx.stroke();
+  }
 
   if (corridors.length === 0) {
-    ctx.font = `500 13px ${FONT_SANS}`;
+    ctx.font = `500 ${Math.round(13 * fontScale)}px ${FONT_SANS}`;
     ctx.fillStyle = palette.mutedText;
     ctx.textAlign = "center";
     ctx.fillText("Tidak ada koridor untuk ditampilkan", x + w / 2, y + h / 2);
@@ -356,35 +422,52 @@ function drawCorridorSidePanel(
     return;
   }
 
-  const maxItems = Math.min(10, corridors.length);
-  const bodyH = h - headerH - 8;
-  const rowH = Math.min(68, Math.floor(bodyH / maxItems));
+  const cols = w >= 720 && h < 720 ? 2 : 1;
+  const bodyH = h - headerH - 12;
+  const minRowH = Math.round(54 * fontScale);
+  const rowsPerCol = Math.max(1, Math.min(Math.ceil(10 / cols), Math.floor(bodyH / minRowH)));
+  const maxItems = Math.min(10, corridors.length, cols * rowsPerCol);
+  const rowH = Math.min(Math.round(74 * fontScale), Math.floor(bodyH / rowsPerCol));
+  const colW = cols === 2 ? Math.floor((w - 24) / 2) : w;
 
   for (let i = 0; i < maxItems; i++) {
     const c = corridors[i];
-    const ry = y + headerH + 4 + i * rowH;
+    const colIdx = cols === 2 ? Math.floor(i / rowsPerCol) : 0;
+    const rowIdx = cols === 2 ? i % rowsPerCol : i;
+    const cellX = x + colIdx * (colW + 24);
+    const ry = y + headerH + 6 + rowIdx * rowH;
 
-    if (i > 0) {
+    if (cols === 2 && colIdx === 1 && rowIdx === 0) {
       ctx.strokeStyle = palette.hairline;
       ctx.lineWidth = 1;
       ctx.beginPath();
-      ctx.moveTo(x + 16, ry);
-      ctx.lineTo(x + w - 16, ry);
+      ctx.moveTo(x + colW + 12, y + headerH + 8);
+      ctx.lineTo(x + colW + 12, y + h - 8);
+      ctx.stroke();
+    }
+
+    if (rowIdx > 0) {
+      ctx.strokeStyle = palette.hairline;
+      ctx.lineWidth = 1;
+      ctx.beginPath();
+      ctx.moveTo(cellX + 16, ry);
+      ctx.lineTo(cellX + colW - 16, ry);
       ctx.stroke();
     }
 
     const totalStr = c.totalPassengers.toLocaleString("id-ID");
-    ctx.font = `600 13px ${FONT_SANS}`;
+    ctx.textBaseline = "middle";
+    ctx.font = `600 ${Math.round(13 * fontScale)}px ${FONT_SANS}`;
     ctx.fillStyle = palette.titleText;
-    drawTruncatedText(ctx, `${i + 1}. ${c.cityA} ↔ ${c.cityB}`, x + 18, ry + 16, w - 115, "left");
+    drawTruncatedText(ctx, `${i + 1}. ${c.cityA} ↔ ${c.cityB}`, cellX + 18, ry + 15 * fontScale, colW - 115, "left");
 
-    ctx.font = `700 13px ${FONT_SANS}`;
+    ctx.font = `700 ${Math.round(13 * fontScale)}px ${FONT_SANS}`;
     ctx.fillStyle = palette.titleText;
-    drawTruncatedText(ctx, totalStr, x + w - 18, ry + 16, 84, "right");
+    drawTruncatedText(ctx, totalStr, cellX + colW - 18, ry + 15 * fontScale, 84, "right");
 
-    const barX = x + 18;
-    const barY = ry + 29;
-    const barW = w - 36;
+    const barX = cellX + 18;
+    const barY = ry + Math.round(27 * fontScale);
+    const barW = colW - 36;
     const barH = 8;
     const leftPct = c.totalPassengers > 0 ? c.aToB / c.totalPassengers : 0;
     const leftW = Math.round(barW * leftPct);
@@ -407,22 +490,23 @@ function drawCorridorSidePanel(
     }
     ctx.restore();
 
-    ctx.font = `500 11px ${FONT_SANS}`;
+    ctx.font = `500 ${Math.round(11 * fontScale)}px ${FONT_SANS}`;
     ctx.fillStyle = palette.mutedText;
+    ctx.textBaseline = "middle";
     drawTruncatedText(
       ctx,
       `→ ${c.cityB} ${c.aToB.toLocaleString("id-ID")}`,
-      x + 18,
-      ry + 50,
-      (w - 44) / 2,
+      cellX + 18,
+      ry + Math.round(45 * fontScale),
+      (colW - 44) / 2,
       "left"
     );
     drawTruncatedText(
       ctx,
       `→ ${c.cityA} ${c.bToA.toLocaleString("id-ID")}`,
-      x + w - 18,
-      ry + 50,
-      (w - 44) / 2,
+      cellX + colW - 18,
+      ry + Math.round(45 * fontScale),
+      (colW - 44) / 2,
       "right"
     );
   }
@@ -438,7 +522,8 @@ function drawTableSidePanel(
   h: number,
   palette: Palette,
   arcs: ArcDatum[],
-  directionColors: DirectionColors
+  directionColors: DirectionColors,
+  fontScale: number
 ): void {
   const activeDirs = (["KELUAR", "MASUK", "NONE"] as FlowDirection[]).filter((dir) =>
     arcs.some((a) => (a.direction ?? "NONE") === dir)
@@ -453,7 +538,7 @@ function drawTableSidePanel(
     ctx.roundRect(x, y, w, h, 10);
     ctx.fill();
     ctx.stroke();
-    ctx.font = `500 13px ${FONT_SANS}`;
+    ctx.font = `500 ${Math.round(13 * fontScale)}px ${FONT_SANS}`;
     ctx.fillStyle = palette.mutedText;
     ctx.textAlign = "center";
     ctx.textBaseline = "middle";
@@ -462,10 +547,40 @@ function drawTableSidePanel(
     return;
   }
 
+  const isHorizontal = w >= 720 && activeDirs.length >= 2;
   const gap = 14;
   const totalGap = gap * (activeDirs.length - 1);
+  const minRowPx = Math.round(22 * fontScale);
+
+  if (isHorizontal) {
+    const boxW = Math.floor((w - totalGap) / activeDirs.length);
+    const maxRowsFit = Math.max(1, Math.min(12, Math.floor((h - 66) / minRowPx)));
+    let curX = x;
+
+    for (const dir of activeDirs) {
+      const rows = [...arcs]
+        .filter((a) => (a.direction ?? "NONE") === dir)
+        .sort((a, b) => a.rank - b.rank)
+        .slice(0, maxRowsFit);
+      const dirTotal = arcs
+        .filter((a) => (a.direction ?? "NONE") === dir)
+        .reduce((s, a) => s + a.totalPassengers, 0);
+
+      drawOneTableBox(ctx, curX, y, boxW, h, palette, dir, rows, dirTotal, directionColors, fontScale);
+      curX += boxW + gap;
+    }
+    return;
+  }
+
   const availH = h - totalGap;
-  const rowCap = activeDirs.length === 1 ? 15 : activeDirs.length === 2 ? 8 : 5;
+  const maxTotalRows = Math.max(activeDirs.length, Math.floor((availH - activeDirs.length * 66) / minRowPx));
+  const rowCap = Math.max(
+    1,
+    Math.min(
+      activeDirs.length === 1 ? 15 : activeDirs.length === 2 ? 8 : 5,
+      Math.floor(maxTotalRows / activeDirs.length)
+    )
+  );
 
   const groups = activeDirs.map((dir) => {
     const rows = [...arcs]
@@ -483,112 +598,126 @@ function drawTableSidePanel(
 
   for (const g of groups) {
     const secH = Math.max(
-      140,
+      110,
       Math.round(availH * (g.rows.length / totalRows))
     );
     const boxH = Math.min(secH, y + h - curY);
-    const baseHex = directionColors[g.dir];
-    const dirAccent = themeColor(baseHex, palette.isLight);
-
-    ctx.save();
-    ctx.fillStyle = palette.cardBg;
-    ctx.strokeStyle = palette.border;
-    ctx.lineWidth = 1;
-    ctx.beginPath();
-    ctx.roundRect(x, curY, w, boxH, 10);
-    ctx.fill();
-    ctx.stroke();
-
-    // Section title bar
-    const titleBarH = 34;
-    ctx.fillStyle = hexToRgba(baseHex, palette.isLight ? 0.12 : 0.22);
-    ctx.beginPath();
-    ctx.roundRect(x, curY, w, titleBarH, [10, 10, 0, 0]);
-    ctx.fill();
-
-    ctx.fillStyle = baseHex;
-    ctx.beginPath();
-    ctx.arc(x + 16, curY + titleBarH / 2, 4.5, 0, Math.PI * 2);
-    ctx.fill();
-
-    ctx.font = `700 12px ${FONT_SANS}`;
-    ctx.fillStyle = dirAccent;
-    ctx.textBaseline = "middle";
-    ctx.fillText(g.dir === "NONE" ? "UNTAGGED" : g.dir, x + 28, curY + titleBarH / 2);
-
-    ctx.font = `700 12px ${FONT_SANS}`;
-    ctx.fillStyle = palette.titleText;
-    drawTruncatedText(
-      ctx,
-      `${g.dirTotal.toLocaleString("id-ID")} pax`,
-      x + w - 16,
-      curY + titleBarH / 2,
-      140,
-      "right"
-    );
-
-    // Column header
-    const colHdrH = 26;
-    const hdrY = curY + titleBarH;
-    ctx.fillStyle = palette.cardAltBg;
-    ctx.fillRect(x + 1, hdrY, w - 2, colHdrH);
-    ctx.strokeStyle = palette.hairline;
-    ctx.lineWidth = 1;
-    ctx.beginPath();
-    ctx.moveTo(x, hdrY + colHdrH);
-    ctx.lineTo(x + w, hdrY + colHdrH);
-    ctx.stroke();
-
-    const colRankX = x + 16;
-    const colAsalX = x + 46;
-    const colTujX = x + Math.round(w * 0.48);
-    const colTotalX = x + w - 16;
-    const colW = Math.round(w * 0.31);
-
-    ctx.font = `700 10px ${FONT_SANS}`;
-    ctx.fillStyle = palette.mutedText;
-    ctx.fillText("#", colRankX, hdrY + colHdrH / 2);
-    ctx.fillText("ASAL", colAsalX, hdrY + colHdrH / 2);
-    ctx.fillText("TUJUAN", colTujX, hdrY + colHdrH / 2);
-    drawTruncatedText(ctx, "PENUMPANG", colTotalX, hdrY + colHdrH / 2, 90, "right");
-
-    const rowsStartY = hdrY + colHdrH;
-    const rowsAvailH = boxH - titleBarH - colHdrH - 6;
-    const rowH = Math.max(22, Math.min(34, Math.floor(rowsAvailH / Math.max(1, g.rows.length))));
-
-    g.rows.forEach((arc, rIdx) => {
-      const ry = rowsStartY + rIdx * rowH;
-      if (ry + rowH > curY + boxH) return;
-
-      if (rIdx % 2 === 1) {
-        ctx.fillStyle = palette.cardAltBg;
-        ctx.fillRect(x + 1, ry, w - 2, rowH);
-      }
-
-      ctx.font = `700 11px ${FONT_SANS}`;
-      ctx.fillStyle = palette.mutedText;
-      ctx.fillText(String(arc.rank), colRankX, ry + rowH / 2);
-
-      ctx.font = `500 11px ${FONT_SANS}`;
-      ctx.fillStyle = palette.bodyText;
-      drawTruncatedText(ctx, arc.from.name, colAsalX, ry + rowH / 2, colW, "left");
-      drawTruncatedText(ctx, arc.to.name, colTujX, ry + rowH / 2, colW, "left");
-
-      ctx.font = `700 11px ${FONT_SANS}`;
-      ctx.fillStyle = dirAccent;
-      drawTruncatedText(
-        ctx,
-        arc.totalPassengers.toLocaleString("id-ID"),
-        colTotalX,
-        ry + rowH / 2,
-        90,
-        "right"
-      );
-    });
-
-    ctx.restore();
+    drawOneTableBox(ctx, x, curY, w, boxH, palette, g.dir, g.rows, g.dirTotal, directionColors, fontScale);
     curY += boxH + gap;
   }
+}
+
+function drawOneTableBox(
+  ctx: CanvasRenderingContext2D,
+  x: number,
+  y: number,
+  w: number,
+  boxH: number,
+  palette: Palette,
+  dir: FlowDirection,
+  rows: ArcDatum[],
+  dirTotal: number,
+  directionColors: DirectionColors,
+  fontScale: number
+): void {
+  const baseHex = directionColors[dir];
+  const dirAccent = themeColor(baseHex, palette.isLight);
+
+  ctx.save();
+  ctx.fillStyle = palette.cardBg;
+  ctx.strokeStyle = palette.border;
+  ctx.lineWidth = 1;
+  ctx.beginPath();
+  ctx.roundRect(x, y, w, boxH, 10);
+  ctx.fill();
+  ctx.stroke();
+
+  const titleBarH = 34;
+  ctx.fillStyle = hexToRgba(baseHex, palette.isLight ? 0.12 : 0.22);
+  ctx.beginPath();
+  ctx.roundRect(x, y, w, titleBarH, [10, 10, 0, 0]);
+  ctx.fill();
+
+  ctx.fillStyle = baseHex;
+  ctx.beginPath();
+  ctx.arc(x + 16, y + titleBarH / 2, 4.5, 0, Math.PI * 2);
+  ctx.fill();
+
+  ctx.font = `700 12px ${FONT_SANS}`;
+  ctx.fillStyle = dirAccent;
+  ctx.textBaseline = "middle";
+  ctx.fillText(dir === "NONE" ? "UNTAGGED" : dir, x + 28, y + titleBarH / 2);
+
+  ctx.font = `700 12px ${FONT_SANS}`;
+  ctx.fillStyle = palette.titleText;
+  drawTruncatedText(
+    ctx,
+    `${dirTotal.toLocaleString("id-ID")} pax`,
+    x + w - 16,
+    y + titleBarH / 2,
+    140,
+    "right"
+  );
+
+  const colHdrH = 26;
+  const hdrY = y + titleBarH;
+  ctx.fillStyle = palette.cardAltBg;
+  ctx.fillRect(x + 1, hdrY, w - 2, colHdrH);
+  ctx.strokeStyle = palette.hairline;
+  ctx.lineWidth = 1;
+  ctx.beginPath();
+  ctx.moveTo(x, hdrY + colHdrH);
+  ctx.lineTo(x + w, hdrY + colHdrH);
+  ctx.stroke();
+
+  const colRankX = x + 16;
+  const colAsalX = x + 46;
+  const colTujX = x + Math.round(w * 0.48);
+  const colTotalX = x + w - 16;
+  const colW = Math.max(60, Math.round(w * 0.3));
+
+  ctx.font = `700 10px ${FONT_SANS}`;
+  ctx.fillStyle = palette.mutedText;
+  ctx.fillText("#", colRankX, hdrY + colHdrH / 2);
+  ctx.fillText("ASAL", colAsalX, hdrY + colHdrH / 2);
+  ctx.fillText("TUJUAN", colTujX, hdrY + colHdrH / 2);
+  drawTruncatedText(ctx, "PENUMPANG", colTotalX, hdrY + colHdrH / 2, 90, "right");
+
+  const rowsStartY = hdrY + colHdrH;
+  const rowsAvailH = boxH - titleBarH - colHdrH - 6;
+  const rowH = Math.max(22, Math.min(34, Math.floor(rowsAvailH / Math.max(1, rows.length))));
+
+  rows.forEach((arc, rIdx) => {
+    const ry = rowsStartY + rIdx * rowH;
+    if (ry + rowH > y + boxH) return;
+
+    if (rIdx % 2 === 1) {
+      ctx.fillStyle = palette.cardAltBg;
+      ctx.fillRect(x + 1, ry, w - 2, rowH);
+    }
+
+    ctx.font = `700 ${Math.round(11 * fontScale)}px ${FONT_SANS}`;
+    ctx.fillStyle = palette.mutedText;
+    ctx.fillText(String(arc.rank), colRankX, ry + rowH / 2);
+
+    ctx.font = `500 ${Math.round(11 * fontScale)}px ${FONT_SANS}`;
+    ctx.fillStyle = palette.bodyText;
+    drawTruncatedText(ctx, arc.from.name, colAsalX, ry + rowH / 2, colW, "left");
+    drawTruncatedText(ctx, arc.to.name, colTujX, ry + rowH / 2, colW, "left");
+
+    ctx.font = `700 ${Math.round(11 * fontScale)}px ${FONT_SANS}`;
+    ctx.fillStyle = dirAccent;
+    drawTruncatedText(
+      ctx,
+      arc.totalPassengers.toLocaleString("id-ID"),
+      colTotalX,
+      ry + rowH / 2,
+      90,
+      "right"
+    );
+  });
+
+  ctx.restore();
 }
 
 export function renderExportCanvas(
@@ -598,7 +727,7 @@ export function renderExportCanvas(
 ): void {
   const { mapCanvas, arcs, corridors, directionColors, lineWeightMode, basemapIsLight, attribution, config } =
     input;
-  const { width, height } = getExportLogicalSize(config.template, mapCanvas);
+  const { width, height } = getExportLogicalSize(config);
 
   target.width = Math.round(width * scale);
   target.height = Math.round(height * scale);
@@ -610,6 +739,12 @@ export function renderExportCanvas(
   ctx.scale(scale, scale);
 
   const palette = resolvePalette(config.themeMode, basemapIsLight);
+  const fs = Number.isFinite(config.fontScale)
+    ? Math.max(0.75, Math.min(1.4, config.fontScale))
+    : 1;
+  const titleText = config.showTitle ? config.title.trim() : "";
+  const subtitleText = config.showSubtitle ? config.subtitle.trim() : "";
+
   const totalPax = arcs.reduce((s, a) => s + a.totalPassengers, 0);
   const keluarPax = arcs
     .filter((a) => a.direction === "KELUAR")
@@ -617,11 +752,6 @@ export function renderExportCanvas(
   const masukPax = arcs
     .filter((a) => a.direction === "MASUK")
     .reduce((s, a) => s + a.totalPassengers, 0);
-  const dateStr = new Intl.DateTimeFormat("id-ID", {
-    day: "2-digit",
-    month: "short",
-    year: "numeric",
-  }).format(new Date());
 
   // Always fill full solid background (important for JPG export)
   ctx.fillStyle = palette.pageBg;
@@ -630,9 +760,13 @@ export function renderExportCanvas(
   if (config.template === "map-overlay") {
     drawImageCover(ctx, mapCanvas, 0, 0, width, height);
 
-    if (config.title.trim() || config.subtitle.trim() || config.showKpis) {
-      const cardW = 460;
-      const cardH = config.showKpis ? 112 : 70;
+    if (titleText || subtitleText || config.showKpis) {
+      const cardW = Math.min(480, width - 110);
+      const lineTitleH = titleText ? Math.round(30 * fs) : 0;
+      const lineSubH = subtitleText ? Math.round(20 * fs) : 0;
+      const kpiH = config.showKpis ? Math.round(38 * fs) : 0;
+      const cardH = Math.max(48, 20 + lineTitleH + lineSubH + kpiH + (titleText && subtitleText ? 4 : 0));
+
       ctx.save();
       ctx.fillStyle = palette.overlayBg;
       ctx.strokeStyle = palette.border;
@@ -643,46 +777,41 @@ export function renderExportCanvas(
       ctx.stroke();
 
       ctx.textBaseline = "middle";
-      ctx.font = `700 20px ${FONT_SANS}`;
-      ctx.fillStyle = palette.titleText;
-      drawTruncatedText(
-        ctx,
-        config.title.trim() || "Peta Desire Lines",
-        40,
-        48,
-        cardW - 32,
-        "left"
-      );
-
-      ctx.font = `500 12px ${FONT_SANS}`;
-      ctx.fillStyle = palette.mutedText;
-      drawTruncatedText(
-        ctx,
-        config.subtitle.trim() || `${arcs.length} rute · ${corridors.length} koridor`,
-        40,
-        70,
-        cardW - 32,
-        "left"
-      );
+      let curY = 36;
+      if (titleText) {
+        ctx.font = `700 ${Math.round(20 * fs)}px ${FONT_SANS}`;
+        ctx.fillStyle = palette.titleText;
+        drawTruncatedText(ctx, titleText, 40, curY + lineTitleH / 2 - 2, cardW - 32, "left");
+        curY += lineTitleH;
+      }
+      if (subtitleText) {
+        ctx.font = `500 ${Math.round(12 * fs)}px ${FONT_SANS}`;
+        ctx.fillStyle = palette.mutedText;
+        drawTruncatedText(ctx, subtitleText, 40, curY + lineSubH / 2 - 2, cardW - 32, "left");
+        curY += lineSubH;
+      }
 
       if (config.showKpis) {
-        ctx.strokeStyle = palette.hairline;
-        ctx.beginPath();
-        ctx.moveTo(40, 86);
-        ctx.lineTo(24 + cardW - 16, 86);
-        ctx.stroke();
-
-        ctx.font = `700 12px ${FONT_SANS}`;
+        if (titleText || subtitleText) {
+          ctx.strokeStyle = palette.hairline;
+          ctx.beginPath();
+          ctx.moveTo(40, curY + 4);
+          ctx.lineTo(24 + cardW - 16, curY + 4);
+          ctx.stroke();
+        }
+        const kpiY = curY + Math.round(22 * fs);
+        const kpiStep = Math.floor((cardW - 32) / 3);
+        ctx.font = `700 ${Math.round(12 * fs)}px ${FONT_SANS}`;
         ctx.fillStyle = palette.titleText;
-        ctx.fillText(`Total: ${totalPax.toLocaleString("id-ID")} pax`, 40, 108);
+        drawTruncatedText(ctx, `Total: ${totalPax.toLocaleString("id-ID")}`, 40, kpiY, kpiStep - 6, "left");
 
         if (keluarPax > 0) {
           ctx.fillStyle = themeColor(directionColors.KELUAR, palette.isLight);
-          ctx.fillText(`KELUAR: ${keluarPax.toLocaleString("id-ID")}`, 195, 108);
+          drawTruncatedText(ctx, `KELUAR: ${keluarPax.toLocaleString("id-ID")}`, 40 + kpiStep, kpiY, kpiStep - 6, "left");
         }
         if (masukPax > 0) {
           ctx.fillStyle = themeColor(directionColors.MASUK, palette.isLight);
-          ctx.fillText(`MASUK: ${masukPax.toLocaleString("id-ID")}`, 335, 108);
+          drawTruncatedText(ctx, `MASUK: ${masukPax.toLocaleString("id-ID")}`, 40 + kpiStep * 2, kpiY, kpiStep - 6, "left");
         }
       }
       ctx.restore();
@@ -700,216 +829,316 @@ export function renderExportCanvas(
         palette,
         arcs,
         directionColors,
-        lineWeightMode
+        lineWeightMode,
+        config.legendTitle,
+        fs
       );
     }
 
-    const footerText = [config.sourceNote.trim(), attribution, dateStr]
+    const overlayFooter = [config.sourceNote.trim(), attribution, config.footerRight.trim()]
       .filter(Boolean)
       .join(" · ");
-    ctx.save();
-    ctx.font = `500 11px ${FONT_SANS}`;
-    const pillW = Math.min(width - 340, ctx.measureText(footerText).width + 24);
-    ctx.fillStyle = palette.overlayBg;
-    ctx.strokeStyle = palette.border;
-    ctx.lineWidth = 1;
-    ctx.beginPath();
-    ctx.roundRect(width - 24 - pillW, height - 50, pillW, 26, 6);
-    ctx.fill();
-    ctx.stroke();
-    ctx.fillStyle = palette.mutedText;
-    ctx.textBaseline = "middle";
-    drawTruncatedText(ctx, footerText, width - 36, height - 37, pillW - 20, "right");
-    ctx.restore();
+    if (config.showFooter && overlayFooter) {
+      ctx.save();
+      ctx.font = `500 ${Math.round(11 * fs)}px ${FONT_SANS}`;
+      const maxPillW = Math.max(180, width - (config.showLegend ? 320 : 48));
+      const pillW = Math.min(maxPillW, ctx.measureText(overlayFooter).width + 24);
+      ctx.fillStyle = palette.overlayBg;
+      ctx.strokeStyle = palette.border;
+      ctx.lineWidth = 1;
+      ctx.beginPath();
+      ctx.roundRect(width - 24 - pillW, height - 50, pillW, 26, 6);
+      ctx.fill();
+      ctx.stroke();
+      ctx.fillStyle = palette.mutedText;
+      ctx.textBaseline = "middle";
+      drawTruncatedText(ctx, overlayFooter, width - 36, height - 37, pillW - 20, "right");
+      ctx.restore();
+    }
 
     ctx.restore();
     return;
   }
 
   // Framed report layouts ("report-corridor" or "report-table")
-  const accentBarColor = themeColor(directionColors.KELUAR, palette.isLight);
-  ctx.fillStyle = accentBarColor;
-  ctx.fillRect(0, 0, width, 4);
+  const hasHeaderText = Boolean(titleText || subtitleText);
+  const hasHeader = hasHeaderText || config.showKpis;
 
-  const headerH = 104;
-  ctx.fillStyle = palette.cardBg;
-  ctx.fillRect(0, 4, width, headerH);
-  ctx.strokeStyle = palette.border;
-  ctx.lineWidth = 1;
-  ctx.beginPath();
-  ctx.moveTo(0, headerH + 4);
-  ctx.lineTo(width, headerH + 4);
-  ctx.stroke();
+  const kpis: Array<{ label: string; value: string; dotColor?: string; textColor?: string }> = [
+    { label: "TOTAL PENUMPANG", value: totalPax.toLocaleString("id-ID") },
+  ];
+  if (keluarPax > 0) {
+    kpis.push({
+      label: "KELUAR",
+      value: keluarPax.toLocaleString("id-ID"),
+      dotColor: directionColors.KELUAR,
+      textColor: themeColor(directionColors.KELUAR, palette.isLight),
+    });
+  }
+  if (masukPax > 0) {
+    kpis.push({
+      label: "MASUK",
+      value: masukPax.toLocaleString("id-ID"),
+      dotColor: directionColors.MASUK,
+      textColor: themeColor(directionColors.MASUK, palette.isLight),
+    });
+  }
+  kpis.push({ label: "KORIDOR", value: String(corridors.length) });
 
-  // Title & subtitle
-  ctx.save();
-  ctx.textBaseline = "middle";
-  ctx.font = `700 26px ${FONT_SANS}`;
-  ctx.fillStyle = palette.titleText;
-  drawTruncatedText(
-    ctx,
-    config.title.trim() || "Peta Pergerakan Penumpang (Desire Lines)",
-    28,
-    42,
-    config.showKpis ? 760 : width - 56,
-    "left"
-  );
+  const wrapKpis = hasHeaderText && config.showKpis && width < 1220;
+  let headerH = 0;
 
-  ctx.font = `500 13px ${FONT_SANS}`;
-  ctx.fillStyle = palette.mutedText;
-  drawTruncatedText(
-    ctx,
-    config.subtitle.trim() || `${arcs.length} rute aktif · ${corridors.length} koridor`,
-    28,
-    74,
-    config.showKpis ? 760 : width - 56,
-    "left"
-  );
-  ctx.restore();
-
-  // Header KPI strip
-  if (config.showKpis) {
-    const kpis: Array<{ label: string; value: string; dotColor?: string; textColor?: string }> = [
-      { label: "TOTAL PENUMPANG", value: totalPax.toLocaleString("id-ID") },
-    ];
-    if (keluarPax > 0) {
-      kpis.push({
-        label: "KELUAR",
-        value: keluarPax.toLocaleString("id-ID"),
-        dotColor: directionColors.KELUAR,
-        textColor: themeColor(directionColors.KELUAR, palette.isLight),
-      });
+  if (hasHeader) {
+    if (wrapKpis) {
+      headerH = Math.round(148 * Math.max(0.95, fs));
+    } else if (!hasHeaderText && config.showKpis) {
+      headerH = Math.round(78 * Math.max(0.95, fs));
+    } else {
+      headerH = Math.round(104 * Math.max(0.95, fs));
     }
-    if (masukPax > 0) {
-      kpis.push({
-        label: "MASUK",
-        value: masukPax.toLocaleString("id-ID"),
-        dotColor: directionColors.MASUK,
-        textColor: themeColor(directionColors.MASUK, palette.isLight),
-      });
+
+    const accentBarColor = themeColor(directionColors.KELUAR, palette.isLight);
+    ctx.fillStyle = accentBarColor;
+    ctx.fillRect(0, 0, width, 4);
+
+    ctx.fillStyle = palette.cardBg;
+    ctx.fillRect(0, 4, width, headerH);
+    ctx.strokeStyle = palette.border;
+    ctx.lineWidth = 1;
+    ctx.beginPath();
+    ctx.moveTo(0, headerH + 4);
+    ctx.lineTo(width, headerH + 4);
+    ctx.stroke();
+
+    const kpiBlockW = Math.min(165, Math.max(125, Math.floor(width * 0.11)));
+    const titleMaxW =
+      config.showKpis && !wrapKpis
+        ? Math.max(240, width - 56 - kpis.length * kpiBlockW - 20)
+        : width - 56;
+
+    if (hasHeaderText) {
+      ctx.save();
+      ctx.textBaseline = "middle";
+      const textAreaH = wrapKpis ? Math.round(86 * Math.max(0.95, fs)) : headerH;
+      if (titleText && subtitleText) {
+        ctx.font = `700 ${Math.round(25 * fs)}px ${FONT_SANS}`;
+        ctx.fillStyle = palette.titleText;
+        drawTruncatedText(ctx, titleText, 28, 4 + Math.round(textAreaH * 0.36), titleMaxW, "left");
+
+        ctx.font = `500 ${Math.round(13 * fs)}px ${FONT_SANS}`;
+        ctx.fillStyle = palette.mutedText;
+        drawTruncatedText(ctx, subtitleText, 28, 4 + Math.round(textAreaH * 0.68), titleMaxW, "left");
+      } else if (titleText) {
+        ctx.font = `700 ${Math.round(25 * fs)}px ${FONT_SANS}`;
+        ctx.fillStyle = palette.titleText;
+        drawTruncatedText(ctx, titleText, 28, 4 + Math.round(textAreaH * 0.5), titleMaxW, "left");
+      } else if (subtitleText) {
+        ctx.font = `500 ${Math.round(14 * fs)}px ${FONT_SANS}`;
+        ctx.fillStyle = palette.mutedText;
+        drawTruncatedText(ctx, subtitleText, 28, 4 + Math.round(textAreaH * 0.5), titleMaxW, "left");
+      }
+      ctx.restore();
     }
-    kpis.push({ label: "KORIDOR", value: String(corridors.length) });
 
-    const blockW = 165;
-    let kx = width - 28 - kpis.length * blockW;
-
-    kpis.forEach((kpi, idx) => {
-      if (idx > 0) {
+    if (config.showKpis) {
+      if (wrapKpis) {
+        const splitY = 4 + Math.round(86 * Math.max(0.95, fs));
         ctx.strokeStyle = palette.hairline;
         ctx.lineWidth = 1;
         ctx.beginPath();
-        ctx.moveTo(kx, 26);
-        ctx.lineTo(kx, 86);
+        ctx.moveTo(28, splitY);
+        ctx.lineTo(width - 28, splitY);
         ctx.stroke();
-      }
-      ctx.save();
-      ctx.textBaseline = "middle";
-      if (kpi.dotColor) {
-        ctx.fillStyle = kpi.dotColor;
-        ctx.beginPath();
-        ctx.arc(kx + 22, 38, 4.5, 0, Math.PI * 2);
-        ctx.fill();
-      }
-      ctx.font = `700 10px ${FONT_SANS}`;
-      ctx.fillStyle = palette.mutedText;
-      ctx.fillText(kpi.label, kx + (kpi.dotColor ? 32 : 18), 38);
 
-      ctx.font = `700 21px ${FONT_SANS}`;
-      ctx.fillStyle = kpi.textColor ?? palette.titleText;
-      drawTruncatedText(ctx, kpi.value, kx + 18, 68, blockW - 24, "left");
-      ctx.restore();
-      kx += blockW;
-    });
+        const blockW = Math.floor((width - 56) / kpis.length);
+        let kx = 28;
+        kpis.forEach((kpi, idx) => {
+          if (idx > 0) {
+            ctx.strokeStyle = palette.hairline;
+            ctx.lineWidth = 1;
+            ctx.beginPath();
+            ctx.moveTo(kx, splitY + 8);
+            ctx.lineTo(kx, headerH - 4);
+            ctx.stroke();
+          }
+          ctx.save();
+          ctx.textBaseline = "middle";
+          if (kpi.dotColor) {
+            ctx.fillStyle = kpi.dotColor;
+            ctx.beginPath();
+            ctx.arc(kx + (idx === 0 ? 6 : 16), splitY + 18, 4, 0, Math.PI * 2);
+            ctx.fill();
+          }
+          const labelX = kx + (idx === 0 ? 0 : 12) + (kpi.dotColor ? 14 : 0);
+          ctx.font = `700 ${Math.round(10 * fs)}px ${FONT_SANS}`;
+          ctx.fillStyle = palette.mutedText;
+          ctx.fillText(kpi.label, labelX, splitY + 18);
+
+          ctx.font = `700 ${Math.round(19 * fs)}px ${FONT_SANS}`;
+          ctx.fillStyle = kpi.textColor ?? palette.titleText;
+          drawTruncatedText(ctx, kpi.value, kx + (idx === 0 ? 0 : 12), splitY + 42, blockW - 18, "left");
+          ctx.restore();
+          kx += blockW;
+        });
+      } else {
+        let kx = hasHeaderText
+          ? width - 28 - kpis.length * kpiBlockW
+          : 12;
+        const stepW = hasHeaderText ? kpiBlockW : Math.floor((width - 24) / kpis.length);
+        kpis.forEach((kpi, idx) => {
+          if (idx > 0) {
+            ctx.strokeStyle = palette.hairline;
+            ctx.lineWidth = 1;
+            ctx.beginPath();
+            ctx.moveTo(kx, 20);
+            ctx.lineTo(kx, headerH - 12);
+            ctx.stroke();
+          }
+          ctx.save();
+          ctx.textBaseline = "middle";
+          const labelY = 4 + Math.round(headerH * 0.34);
+          const valY = 4 + Math.round(headerH * 0.65);
+          if (kpi.dotColor) {
+            ctx.fillStyle = kpi.dotColor;
+            ctx.beginPath();
+            ctx.arc(kx + 22, labelY, 4.5, 0, Math.PI * 2);
+            ctx.fill();
+          }
+          ctx.font = `700 ${Math.round(10 * fs)}px ${FONT_SANS}`;
+          ctx.fillStyle = palette.mutedText;
+          ctx.fillText(kpi.label, kx + (kpi.dotColor ? 32 : 18), labelY);
+
+          ctx.font = `700 ${Math.round(20 * fs)}px ${FONT_SANS}`;
+          ctx.fillStyle = kpi.textColor ?? palette.titleText;
+          drawTruncatedText(ctx, kpi.value, kx + 18, valY, stepW - 24, "left");
+          ctx.restore();
+          kx += stepW;
+        });
+      }
+    }
   }
 
-  // Main 2-column content area
-  const padX = 24;
-  const topY = headerH + 24;
-  const footerH = 44;
-  const contentH = height - topY - footerH - 12;
+  const leftFooter = [config.sourceNote.trim(), attribution].filter(Boolean).join(" · ");
+  const rightFooter = config.footerRight.trim();
+  const showFooterBar = config.showFooter && Boolean(leftFooter || rightFooter);
+
+  // Main 2-column or stacked content area
+  const padX = 20;
+  const topY = hasHeader ? headerH + 24 : 20;
+  const footerH = showFooterBar ? 44 : 0;
+  const bottomPad = showFooterBar ? 12 : 20;
+  const contentH = height - topY - footerH - bottomPad;
   const gap = 20;
-  const sideW = 496;
-  const mapW = width - padX * 2 - gap - sideW;
+  const isStacked = height > width * 1.02 || width < 1020;
+
+  let mapX = padX;
+  let mapY = topY;
+  let mapW: number;
+  let mapH: number;
+  let sideX: number;
+  let sideY: number;
+  let sideW: number;
+  let sideH: number;
+
+  if (isStacked) {
+    mapW = width - padX * 2;
+    mapH = Math.round((contentH - gap) * 0.54);
+    sideX = padX;
+    sideY = topY + mapH + gap;
+    sideW = mapW;
+    sideH = contentH - gap - mapH;
+  } else {
+    sideW = Math.max(330, Math.min(540, Math.round(width * 0.31)));
+    mapW = width - padX * 2 - gap - sideW;
+    mapH = contentH;
+    sideX = padX + mapW + gap;
+    sideY = topY;
+    sideH = contentH;
+  }
 
   // Map Frame
   ctx.save();
   ctx.beginPath();
-  ctx.roundRect(padX, topY, mapW, contentH, 10);
+  ctx.roundRect(mapX, mapY, mapW, mapH, 10);
   ctx.clip();
-  drawImageCover(ctx, mapCanvas, padX, topY, mapW, contentH);
+  drawImageCover(ctx, mapCanvas, mapX, mapY, mapW, mapH);
   ctx.restore();
 
   ctx.strokeStyle = palette.border;
   ctx.lineWidth = 1;
   ctx.beginPath();
-  ctx.roundRect(padX, topY, mapW, contentH, 10);
+  ctx.roundRect(mapX, mapY, mapW, mapH, 10);
   ctx.stroke();
 
   if (config.showNorthArrow) {
-    drawNorthArrow(ctx, padX + mapW - 36, topY + 36, palette);
+    drawNorthArrow(ctx, mapX + mapW - 36, mapY + 36, palette);
   }
   if (config.showLegend) {
     drawLegendCard(
       ctx,
-      padX + 16,
-      topY + contentH - 16,
+      mapX + 16,
+      mapY + mapH - 16,
       palette,
       arcs,
       directionColors,
-      lineWeightMode
+      lineWeightMode,
+      config.legendTitle,
+      fs
     );
   }
 
-  // Right recap/table card
-  const sideX = padX + mapW + gap;
+  // Right / Bottom recap/table card
   if (config.template === "report-corridor") {
     drawCorridorSidePanel(
       ctx,
       sideX,
-      topY,
+      sideY,
       sideW,
-      contentH,
+      sideH,
       palette,
       corridors,
-      directionColors
+      directionColors,
+      config.showPanelHeader,
+      config.panelTitle,
+      config.panelSubtitle,
+      fs
     );
   } else {
     drawTableSidePanel(
       ctx,
       sideX,
-      topY,
+      sideY,
       sideW,
-      contentH,
+      sideH,
       palette,
       arcs,
-      directionColors
+      directionColors,
+      fs
     );
   }
 
   // Footer strip
-  const footerY = height - footerH;
-  ctx.strokeStyle = palette.hairline;
-  ctx.lineWidth = 1;
-  ctx.beginPath();
-  ctx.moveTo(padX, footerY);
-  ctx.lineTo(width - padX, footerY);
-  ctx.stroke();
+  if (showFooterBar) {
+    const footerY = height - footerH;
+    ctx.strokeStyle = palette.hairline;
+    ctx.lineWidth = 1;
+    ctx.beginPath();
+    ctx.moveTo(padX, footerY);
+    ctx.lineTo(width - padX, footerY);
+    ctx.stroke();
 
-  ctx.save();
-  ctx.textBaseline = "middle";
-  ctx.font = `500 11px ${FONT_SANS}`;
-  ctx.fillStyle = palette.mutedText;
-  const leftFooter = [config.sourceNote.trim(), attribution].filter(Boolean).join(" · ");
-  drawTruncatedText(ctx, leftFooter, padX, footerY + footerH / 2, width * 0.65, "left");
-  drawTruncatedText(
-    ctx,
-    `Diekspor ${dateStr} · Desire Lines Mapper`,
-    width - padX,
-    footerY + footerH / 2,
-    width * 0.3,
-    "right"
-  );
-  ctx.restore();
+    ctx.save();
+    ctx.textBaseline = "middle";
+    ctx.font = `500 ${Math.round(11 * fs)}px ${FONT_SANS}`;
+    ctx.fillStyle = palette.mutedText;
+    if (leftFooter) {
+      drawTruncatedText(ctx, leftFooter, padX, footerY + footerH / 2, width * 0.62, "left");
+    }
+    if (rightFooter) {
+      drawTruncatedText(ctx, rightFooter, width - padX, footerY + footerH / 2, width * 0.33, "right");
+    }
+    ctx.restore();
+  }
 
   ctx.restore();
 }
