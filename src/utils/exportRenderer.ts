@@ -243,7 +243,6 @@ function drawLegendCard(
   palette: Palette,
   arcs: ArcDatum[],
   directionColors: DirectionColors,
-  lineWeightMode: LineWeightMode,
   legendTitle: string,
   fontScale: number
 ): void {
@@ -259,11 +258,10 @@ function drawLegendCard(
 
   const titleClean = legendTitle.trim();
   const hasTitle = titleClean.length > 0;
-  const showWeight = lineWeightMode === "weighted";
   const rowStep = Math.round(20 * fontScale);
   const titleOffset = hasTitle ? Math.round(24 * fontScale) : 8;
-  const cardW = Math.round((showWeight ? 268 : 228) * Math.max(0.9, Math.min(1.25, fontScale)));
-  const cardH = titleOffset + 6 + dirs.length * rowStep + (showWeight ? Math.round(32 * fontScale) : 6);
+  const cardW = Math.round(216 * Math.max(0.9, Math.min(1.25, fontScale)));
+  const cardH = titleOffset + 6 + dirs.length * rowStep + 6;
   const topY = y - cardH;
 
   ctx.save();
@@ -305,32 +303,6 @@ function drawLegendCard(
     drawTruncatedText(ctx, `${count} rute`, x + cardW - 12, ry, 80, "right");
   });
 
-  if (showWeight) {
-    const wy = topY + titleOffset + 10 + dirs.length * rowStep + 4;
-    ctx.strokeStyle = palette.hairline;
-    ctx.lineWidth = 1;
-    ctx.beginPath();
-    ctx.moveTo(x + 12, wy - 8);
-    ctx.lineTo(x + cardW - 12, wy - 8);
-    ctx.stroke();
-
-    const accent = themeColor(directionColors.KELUAR, palette.isLight);
-    const items = [
-      { label: "terpadat", h: 5, ox: 12 },
-      { label: "menengah", h: 3, ox: Math.round(cardW * 0.36) },
-      { label: "lainnya", h: 1.5, ox: Math.round(cardW * 0.7) },
-    ];
-    for (const wItem of items) {
-      ctx.fillStyle = accent;
-      ctx.beginPath();
-      ctx.roundRect(x + wItem.ox, wy + 5 - wItem.h / 2, 16, wItem.h, 2);
-      ctx.fill();
-      ctx.font = `500 ${Math.round(10 * fontScale)}px ${FONT_SANS}`;
-      ctx.fillStyle = palette.mutedText;
-      ctx.textBaseline = "middle";
-      ctx.fillText(wItem.label, x + wItem.ox + 20, wy + 5);
-    }
-  }
   ctx.restore();
 }
 
@@ -725,7 +697,7 @@ export function renderExportCanvas(
   input: ExportRenderInput,
   scale = 1
 ): void {
-  const { mapCanvas, arcs, corridors, directionColors, lineWeightMode, basemapIsLight, attribution, config } =
+  const { mapCanvas, arcs, corridors, directionColors, basemapIsLight, attribution, config } =
     input;
   const { width, height } = getExportLogicalSize(config);
 
@@ -829,7 +801,6 @@ export function renderExportCanvas(
         palette,
         arcs,
         directionColors,
-        lineWeightMode,
         config.legendTitle,
         fs
       );
@@ -1081,7 +1052,6 @@ export function renderExportCanvas(
       palette,
       arcs,
       directionColors,
-      lineWeightMode,
       config.legendTitle,
       fs
     );
